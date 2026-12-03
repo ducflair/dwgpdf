@@ -24,7 +24,7 @@ use acadrust::types::Matrix3;
 use acadrust::{Handle, Vector3};
 
 use hipdf::fonts::{Font, FontManager, StandardFont};
-use hipdf::lopdf::{Dictionary, Document, Object, Stream};
+use hipdf::lopdf::{text_string, Dictionary, Document, Object, Stream};
 use hipdf::ocg::OCGManager;
 
 use std::collections::{HashMap, HashSet};
@@ -970,6 +970,8 @@ impl<'a> CadToPdfBuilder<'a> {
 
         let mut page = Dictionary::new();
         page.set("Type", Object::Name(b"Page".to_vec()));
+        // Store the tab identity on the emitted page, even when earlier tabs were skipped.
+        page.set("DwgPdfLayout", text_string(&layout.name));
         page.set(
             "MediaBox",
             Object::Array(vec![
@@ -1100,6 +1102,7 @@ impl<'a> CadToPdfBuilder<'a> {
 
         let mut page = Dictionary::new();
         page.set("Type", Object::Name(b"Page".to_vec()));
+        page.set("DwgPdfLayout", text_string("Model"));
         page.set(
             "MediaBox",
             Object::Array(vec![
@@ -4138,5 +4141,35 @@ mod tests {
             .expect("synthetic document conversion should succeed");
         let pdf_doc = hipdf::lopdf::Document::load_mem(&pdf_bytes).expect("valid PDF");
         assert_eq!(pdf_doc.get_pages().len(), 1, "expected only Model space page");
+        assert_eq!(layout_names(&pdf_doc), ["Model"]);
+    }
+
+    #[test]
+    fn emitted_pages_identify_their_layouts_in_tab_order() {
+        let mut doc = CadDocument::new();
+        for (name, populated) in [("First sheet", true), ("Empty sheet", false), ("要図", true)] {
+            doc.add_layout(name).unwrap();
+            if populated {
+                let line = Line::from_coords(0.0, 0.0, 0.0, 100.0, 50.0, 0.0);
+                doc.add_entity_to_layout(EntityType::Line(line), name).unwrap();
+            }
+        }
+
+        let bytes = CadToPdfBuilder::new(&doc, ConversionOptions::default())
+            .unwrap()
+            .build()
+            .unwrap();
+        let pdf = Document::load_mem(&bytes).unwrap();
+        assert_eq!(layout_names(&pdf), ["First sheet", "要図", "Model"]);
+    }
+
+    fn layout_names(pdf: &Document) -> Vec<String> {
+        pdf.get_pages()
+            .into_values()
+            .map(|id| {
+                let name = pdf.get_dictionary(id).unwrap().get(b"DwgPdfLayout").unwrap();
+                hipdf::lopdf::decode_text_string(name).unwrap()
+            })
+            .collect()
     }
 }
